@@ -1,5 +1,8 @@
 # Match common user interests to OpenTripMap categories
 import math
+from itertools import permutations
+
+from fastapi import HTTPException
 
 from datetime import date, timedelta
 
@@ -510,6 +513,56 @@ def order_stops(stops: list, start_lat: float, start_lon: float):
         current_lon = next_stop["place"]["longitude"]
 
     return ordered
+
+# Compare driving time between the selected attractions.
+def order_stops_by_route(stops: list, start_lat: float, start_lon: float):
+    from routing import get_duration_matrix
+
+    nearby_order = order_stops(stops, start_lat, start_lon)
+
+    # No comparison is needed for zero or one stop.
+    # Keep a limit because the number of possible orders grows quickly.
+    if len(stops) < 2 or len(stops) > 5:
+        return nearby_order, "nearby"
+
+    points = [
+        (stop["place"]["latitude"], stop["place"]["longitude"])
+        for stop in nearby_order
+    ]
+
+    try:
+        matrix = get_duration_matrix(points)
+
+    except (HTTPException, KeyError, TypeError, ValueError):
+        return nearby_order, "nearby"
+
+    # Begin with the nearby-first order so ties keep that order.
+    best_order = tuple(range(len(nearby_order)))
+    best_cost = sum(
+        matrix[first][second]
+        for first, second in zip(best_order, best_order[1:])
+    )
+
+    # At most five stops means at most 120 possible orders.
+    for candidate in permutations(range(len(nearby_order))):
+        cost = sum(
+            matrix[first][second]
+            for first, second in zip(candidate, candidate[1:])
+        )
+
+        if cost < best_cost - 1e-9:
+            best_cost = cost
+            best_order = candidate
+
+    ordered = []
+
+    for position, index in enumerate(best_order, start=1):
+        stop = nearby_order[index].copy()
+        stop["position"] = position
+        ordered.append(stop)
+
+    return ordered, "route"
+
 
 # Select different attractions for each day of the trip.
 def build_daily_itineraries(

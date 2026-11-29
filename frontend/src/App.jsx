@@ -4,7 +4,7 @@ import ItineraryResult from "./ItineraryResult";
 import "./App.css";
 import TripInterpreter from "./TripInterpreter";
 
-function App() {
+function Planner({ onExit }) {
   const [selectedCity, setSelectedCity] = useState(null);
   const [budget, setBudget] = useState("");
   const [foodBudget, setFoodBudget] = useState("");
@@ -165,6 +165,12 @@ function App() {
 
   return (
     <main className="container">
+    <div className="demo-toolbar">
+      <span>Trip Happens · Demo session</span>
+      <button type="button" onClick={onExit} disabled={loading || interpreting}>
+        Back to login
+      </button>
+    </div>
     <header className="hero">
       <p className="eyebrow">A little planning. More exploring.</p>
 
@@ -374,6 +380,57 @@ function App() {
       {itinerary && <ItineraryResult itinerary={itinerary} />}
     </main>
   );
+}
+
+function DemoLogin({ onContinue }) {
+  function handleContinue(event) {
+    event.preventDefault();
+    // This is a visual demo. Do not read, send or store the fields.
+    event.currentTarget.reset();
+    onContinue();
+  }
+
+  return (
+    <main className="login-shell">
+      <section className="login-story" aria-labelledby="login-brand">
+        <p className="login-eyebrow">A little planning. More exploring.</p>
+        <h1 id="login-brand">Trip Happens</h1>
+        <p className="login-tagline">Your next adventure<br />starts here.</p>
+        <p>Find places you love, plan your days, and make room for discovery.</p>
+        <div className="login-features">
+          <span>Your destination</span>
+          <span>Your interests</span>
+          <span>Your pace</span>
+        </div>
+      </section>
+
+      <section className="login-card" aria-labelledby="login-title">
+        <span className="login-badge">Explore the demo</span>
+        <h2 id="login-title">Welcome aboard</h2>
+        <p>Start planning a trip that feels like you.</p>
+        <form onSubmit={handleContinue} autoComplete="off">
+          <label htmlFor="demo-email">Email</label>
+          <input id="demo-email" type="email" defaultValue="traveler@example.com"
+            autoComplete="off" aria-describedby="demo-login-note" />
+          <label htmlFor="demo-password">Password</label>
+          <input id="demo-password" type="password" defaultValue="demo1234"
+            autoComplete="off" aria-describedby="demo-login-note" />
+          <button type="submit">Continue to Trip Happens</button>
+        </form>
+        <p id="demo-login-note" className="login-note">
+          Demo only, no account required. Use the sample details above.
+          Nothing entered here is sent or saved.
+        </p>
+      </section>
+    </main>
+  );
+}
+
+function App() {
+  const [demoOpen, setDemoOpen] = useState(false);
+  return demoOpen
+    ? <Planner onExit={() => setDemoOpen(false)} />
+    : <DemoLogin onContinue={() => setDemoOpen(true)} />;
 }
 
 export default App;

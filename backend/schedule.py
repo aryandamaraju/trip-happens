@@ -124,7 +124,7 @@ def add_schedule(
 
         current_time += travel_minutes + buffer_before
 
-        # Use only the Google match selected for this attraction.
+        # Use the automatic or manually selected Google match.
         place_details = confirmed_places.get(str(stop["place"]["id"]))
 
         hours_check = check_visit_time(

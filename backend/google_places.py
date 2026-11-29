@@ -10,7 +10,11 @@ load_dotenv(Path(__file__).parent / ".env")
 
 
 # Find possible Google matches for an attraction.
-def search_place_details(name: str, destination: str):
+def search_place_details(
+    name: str,
+    destination: str,
+    timeout_seconds: float = 20.0,
+):
     api_key = os.getenv("GOOGLE_PLACES_API_KEY")
 
     if not api_key:
@@ -47,7 +51,7 @@ def search_place_details(name: str, destination: str):
             url,
             headers=headers,
             json=payload,
-            timeout=20.0,
+            timeout=timeout_seconds,
         )
 
         if response.status_code in (401, 403):

@@ -2,6 +2,7 @@ import httpx
 from fastapi import HTTPException
 import time
 from threading import Lock
+import math
 
 # Remember successful routes for 30 minutes.
 route_cache = {}
@@ -140,3 +141,78 @@ def request_route(
             status_code=502,
             detail="The routing service returned incomplete route data.",
         )
+
+# Get driving times between many places with ONE OSRM request.
+# Returns a matrix where matrix[i][j] is seconds from place i to place j.
+def get_duration_matrix(points: list[tuple[float, float]]):
+    """points is a list of (latitude, longitude) pairs."""
+    global last_request_time
+
+    if len(points) < 2:
+        return [[0.0] for _ in points]
+
+    coordinates = ";".join(f"{lon},{lat}" for lat, lon in points)
+    url = f"https://router.project-osrm.org/table/v1/driving/{coordinates}"
+
+    with route_lock:
+        # Share the same one-request-per-second limit as get_route.
+        wait_seconds = 1.0 - (time.monotonic() - last_request_time)
+
+        if wait_seconds > 0:
+            time.sleep(wait_seconds)
+
+        last_request_time = time.monotonic()
+
+        try:
+            response = httpx.get(
+                url,
+                params={"annotations": "duration"},
+                timeout=15.0,
+            )
+            response.raise_for_status()
+            data = response.json()
+        except (httpx.HTTPError, ValueError):
+            raise HTTPException(
+                status_code=502,
+                detail="Could not retrieve driving times from OSRM.",
+            )
+
+    matrix = data.get("durations") if isinstance(data, dict) else None
+
+    if (
+        not isinstance(data, dict)
+        or data.get("code") != "Ok"
+        or not isinstance(matrix, list)
+    ):
+        raise HTTPException(
+            status_code=502,
+            detail="The routing service could not build a travel-time table.",
+        )
+
+    size = len(points)
+
+    # Every place must be reachable from every other place.
+    for row in matrix:
+        if (
+            not isinstance(row, list)
+            or len(row) != size
+            or any(
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value < 0
+                for value in row
+            )
+        ):
+            raise HTTPException(
+                status_code=502,
+                detail="The travel-time table was incomplete.",
+            )
+
+    if len(matrix) != size:
+        raise HTTPException(
+            status_code=502,
+            detail="The travel-time table was incomplete.",
+        )
+
+    return matrix

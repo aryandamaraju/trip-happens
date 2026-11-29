@@ -8,12 +8,16 @@ from weather import get_weather
 from routing import get_route
 from planner import gather_trip_data
 from llm import interpret_trip
-from itinerary import build_daily_itineraries, order_stops
+from itinerary import build_daily_itineraries, order_stops, order_stops_by_route
 from schedule import add_schedule
 from fastapi.middleware.cors import CORSMiddleware
 from datetime import date
 from admission import AdmissionRequest, lookup_admission
 from google_places import search_place_details
+from automatic_hours import attach_automatic_hours
+from replacements import (
+    reserve_alternatives, make_hours_loader, schedule_with_replacements,
+)
 
 # Create the backend app
 app = FastAPI(
@@ -68,6 +72,9 @@ class RescheduleDayRequest(BaseModel):
     day: int = Field(ge=1, le=7)
     visit_date: date | None = None
     stops: list[ScheduleStop] = Field(default_factory=list, max_length=5)
+
+    destination: str = Field(default="", max_length=100)
+    replacement_candidates: list[ScheduleStop] = Field(default_factory=list, max_length=5)
 
     # Keys are the original OpenTripMap attraction IDs.
     confirmed_places: dict[str, SelectedGooglePlace] = Field(
@@ -379,13 +386,26 @@ def create_itinerary(trip: ItineraryRequest):
         weather=data["weather"],
     )
 
+    reserve_alternatives(
+        daily_plans, data["attractions"], trip.interests,
+        trip.variety, trip.popularity,
+    )
+    hours_warnings = attach_automatic_hours(
+        daily_plans=daily_plans,
+        destination=trip.destination,
+        trip_date=trip.trip_date,
+    )
+
     all_stops = []
     warnings = data["warnings"].copy()
+    warnings.extend(hours_warnings)
     total_target_stops = 0
+
+    replacement_loader = make_hours_loader(trip.destination, trip.trip_date)
 
     for daily_plan in daily_plans:
         # Order each day's selected places separately.
-        ordered_stops = order_stops(
+        ordered_stops, order_method = order_stops_by_route(
             stops=daily_plan["stops"],
             start_lat=trip.latitude,
             start_lon=trip.longitude,
@@ -394,8 +414,37 @@ def create_itinerary(trip: ItineraryRequest):
         # Keep attraction-selection warnings separate from schedule warnings.
         daily_plan["planning_warnings"] = daily_plan["warnings"].copy()
 
-        # Each call starts a fresh schedule at 09:00.
-        schedule = add_schedule(ordered_stops)
+        daily_plan["order_method"] = order_method
+
+        if order_method == "nearby" and len(ordered_stops) >= 2:
+            daily_plan["planning_warnings"].append(
+                "Driving-time ordering was unavailable for the initial "
+                "plan. Nearby-first ordering was used."
+            )
+
+        matched_places = {
+            str(stop["place"]["id"]): stop["automatic_place_details"]
+            for stop in ordered_stops
+            if stop.get("automatic_place_details") is not None
+        }
+
+        visit_date = (
+            date.fromisoformat(daily_plan["date"])
+            if daily_plan["date"]
+            else None
+        )
+
+        # Apply matched opening hours during initial scheduling.
+        schedule = schedule_with_replacements(
+            stops=ordered_stops,
+            visit_date=visit_date,
+            confirmed_places=matched_places,
+            alternatives=daily_plan["replacement_candidates"],
+            load_hours=replacement_loader,
+        )
+        daily_plan["replacement_candidates"] = schedule["replacement_candidates"]
+        daily_plan["changes"] = schedule["changes"]
+        daily_plan["selected_stop_count"] = len(schedule["stops"])
 
         daily_plan["stops"] = schedule["stops"]
         daily_plan["meal_breaks"] = schedule["meal_breaks"]
@@ -424,11 +473,15 @@ def create_itinerary(trip: ItineraryRequest):
             )
 
     warnings.extend([
-        "Each day starts at 09:00 destination local time. "
+        "Each day starts at 09:00 AM destination local time. "
         "Visit lengths are assumptions.",
 
-        "Stops use a nearby-first order based on straight-line distance. "
-        "This is not a guaranteed fastest driving route.",
+        "Initial stop ordering compares estimated driving time between "
+        "the selected attractions when a complete OSRM table is available. "
+        "Otherwise, nearby-first ordering is used. Travel to the first stop, "
+        "from the last stop, opening hours, and waiting time are not part "
+        "of this comparison. Removing a stop keeps the remaining order "
+        "without optimizing it again.",
 
         "Driving estimates exclude live traffic, parking, and walking "
         "to entrances. Unavailable routes use assumed buffers.",
@@ -436,9 +489,10 @@ def create_itinerary(trip: ItineraryRequest):
         "Travel to each day's first stop, from each day's last stop, "
         "and between days is not included.",
 
-        "Opening hours affect scheduling only after a Google match is "
-        "selected and the day's times are updated. Holiday hours, "
-        "last admission, and ticket availability are not checked.",
+        "For dated trips, clear Google matches are used automatically "
+        "to check regular weekly hours. Uncertain matches remain unchecked. "
+        "Holiday hours, last admission, and ticket availability are "
+        "not verified.",
 
         "The budget and food allowance cover the whole trip. "
         "Admission lookups provide listed prices, not verified booking costs. "
@@ -557,23 +611,31 @@ def reschedule_day(request: RescheduleDayRequest):
         for place_id, details in request.confirmed_places.items()
     }
 
-    schedule = add_schedule(
+    alternatives = [stop.model_dump() for stop in request.replacement_candidates]
+    schedule = schedule_with_replacements(
         stops=stops,
         visit_date=request.visit_date,
         confirmed_places=confirmed_places,
+        alternatives=alternatives,
+        load_hours=make_hours_loader(request.destination, request.visit_date),
     )
+    for stop in schedule["stops"]:
+        stop["day"] = request.day
 
     return {
         "day": request.day,
         "date": request.visit_date,
+        "replacement_candidates": schedule["replacement_candidates"],
+        "changes": schedule["changes"],
         "stops": schedule["stops"],
         "meal_breaks": schedule["meal_breaks"],
         "travel_summary": summarize_travel(schedule["stops"]),
         "warnings": schedule["warnings"],
         "opening_hours_verified": False,
         "schedule_basis": (
-            "Uses regular weekly hours for user-selected Google matches. "
+            "Uses regular weekly hours from automatic or user-selected "
+            "Google matches. "
             "Holiday hours, last admission, and ticket availability "
-            "are not checked. Conflicting visits remain tentative."
+            "are not checked. Known conflicts are replaced or removed."
         ),
     }

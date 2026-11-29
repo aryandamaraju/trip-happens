@@ -1,8 +1,19 @@
 import { useEffect, useRef, useState } from "react";
 
-function OpeningHours({ place, destination, onSelect, disabled }) {
-  const [candidates, setCandidates] = useState(null);
-  const [selectedId, setSelectedId] = useState("");
+function OpeningHours({
+  place,
+  destination,
+  onSelect,
+  disabled,
+  initialPlace = null,
+}) {
+  const [candidates, setCandidates] = useState(
+    initialPlace ? [initialPlace] : null
+  );
+
+  const [selectedId, setSelectedId] = useState(
+    initialPlace?.google_place_id ?? ""
+  );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const activeRequest = useRef(null);
@@ -52,6 +63,7 @@ function OpeningHours({ place, destination, onSelect, disabled }) {
 
       setCandidates(data.candidates);
       setSelectedId("");
+      onSelect(null);
     } catch (error) {
       if (error.name !== "AbortError") {
         setError(error.message || "Could not reach the backend.");
@@ -98,7 +110,19 @@ function OpeningHours({ place, destination, onSelect, disabled }) {
 
       {candidates?.length > 0 && (
         <>
-          <p>Choose the matching place. Check its name and address.</p>
+          <p>
+            {selectedPlace?.match_method === "automatic_name_and_location"
+              ? "Automatically matched by name and nearby location. Review the result below."
+              : "Choose the matching place. Check its name and address."}
+          </p>
+
+          <button
+            type="button"
+            onClick={lookupHours}
+            disabled={loading || disabled}
+          >
+            {loading ? "Searching..." : "Search for another match"}
+          </button>
 
           <label>
             Google Maps result

@@ -2,6 +2,24 @@ import { useEffect, useRef, useState } from "react";
 import OpeningHours from "./OpeningHours";
 import DayTimeline from "./DayTimeline.jsx";
 
+// Include the destination so similarly named attractions are easier to distinguish.
+function stopLinks(place, destination, googlePlaceId) {
+  const nameAndCity = `${place.name} ${destination}`;
+  const mapsQuery = new URLSearchParams({
+    api: "1",
+    query: `${nameAndCity} ${place.latitude},${place.longitude}`,
+  });
+
+  if (googlePlaceId) {
+    mapsQuery.set("query_place_id", googlePlaceId);
+  }
+
+  return {
+    maps: `https://www.google.com/maps/search/?${mapsQuery.toString()}`,
+    information: `https://www.google.com/search?q=${encodeURIComponent(nameAndCity + " official website")}`,
+  };
+}
+
 // Convert kilometers to miles for display.
 function toMiles(kilometers) {
   return (kilometers * 0.621371).toFixed(2);
@@ -39,23 +57,143 @@ function ItineraryContent({ itinerary: originalItinerary }) {
   const [itinerary, setItinerary] = useState(originalItinerary);
   const dailyPlans = itinerary.daily_plans ?? [];
 
-  const [confirmedPlaces, setConfirmedPlaces] = useState({});
+  const [confirmedPlaces, setConfirmedPlaces] = useState(() => {
+    const matches = {};
+
+    for (const day of originalItinerary.daily_plans ?? []) {
+      for (const stop of day.stops) {
+        if (stop.automatic_place_details) {
+          const key = `${day.day}:${stop.place.id}`;
+          matches[key] = stop.automatic_place_details;
+        }
+      }
+    }
+
+    return matches;
+  });
   const [pendingDays, setPendingDays] = useState({});
   const [updatingDay, setUpdatingDay] = useState(null);
   const [scheduleError, setScheduleError] = useState("");
   const scheduleRequest = useRef(null);
   const [admissions, setAdmissions] = useState({});
   const [loadingDay, setLoadingDay] = useState(null);
+  const [manualPrices, setManualPrices] = useState({});
   const [priceError, setPriceError] = useState("");
   const activeRequest = useRef(null);
+  const completedAdmissions = useRef({});
 
+  // Start after mounting. Cleanup also handles React development StrictMode.
   useEffect(() => {
+    const controller = new AbortController();
+    activeRequest.current = controller;
+
+    async function lookupPrices() {
+      for (const day of itinerary.daily_plans ?? []) {
+        for (const stop of day.stops) {
+          if (controller.signal.aborted) return;
+          const key = `${day.day}:${stop.place.id}`;
+          if (completedAdmissions.current[key]) continue;
+          setLoadingDay(day.day);
+          setAdmissions((previous) => ({
+            ...previous,
+            [key]: { status: "loading", conditions: [] },
+          }));
+
+          const request = new AbortController();
+          const abortRequest = () => request.abort();
+          controller.signal.addEventListener("abort", abortRequest);
+          const timeout = setTimeout(() => request.abort(), 60000);
+
+          try {
+            const response = await fetch(
+              "http://127.0.0.1:8000/attractions/admission",
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                signal: request.signal,
+                body: JSON.stringify({
+                  name: stop.place.name,
+                  destination: itinerary.trip.destination,
+                  latitude: stop.place.latitude,
+                  longitude: stop.place.longitude,
+                  visit_date: day.date ?? null,
+                }),
+              }
+            );
+            const data = await response.json();
+            if (
+              !response.ok || !data ||
+              !["listed_price", "unknown"].includes(data.status) ||
+              !Array.isArray(data.conditions) ||
+              (data.status === "listed_price" && (
+                typeof data.standard_adult_price_usd !== "number" ||
+                !Number.isFinite(data.standard_adult_price_usd) ||
+                data.standard_adult_price_usd < 0
+              ))
+            ) {
+              throw new Error("No usable admission price was returned.");
+            }
+            if (controller.signal.aborted) return;
+            completedAdmissions.current[key] = data;
+            setAdmissions((previous) => ({ ...previous, [key]: data }));
+          } catch {
+            if (controller.signal.aborted) return;
+            completedAdmissions.current[key] = { status: "error", conditions: [] };
+            setAdmissions((previous) => ({
+              ...previous,
+              [key]: completedAdmissions.current[key],
+            }));
+            setPriceError(
+              "Some prices could not be checked. You can enter them manually."
+            );
+          } finally {
+            clearTimeout(timeout);
+            controller.signal.removeEventListener("abort", abortRequest);
+          }
+        }
+      }
+      if (!controller.signal.aborted) {
+        activeRequest.current = null;
+        setLoadingDay(null);
+      }
+    }
+
+    // Defer the first request so StrictMode's initial cleanup cancels it.
+    const start = setTimeout(() => { void lookupPrices(); }, 0);
     return () => {
-      // Stop requesting more attractions if this result is removed.
-      activeRequest.current?.abort();
-      scheduleRequest.current?.abort();
+      clearTimeout(start);
+      controller.abort();
+      if (activeRequest.current === controller) activeRequest.current = null;
     };
-  }, []);
+  }, [itinerary]);
+
+  useEffect(() => () => scheduleRequest.current?.abort(), []);
+
+  function getAdmission(day, stop) {
+    const key = admissionKey(day, stop);
+    if (Object.hasOwn(manualPrices, key)) {
+      return {
+        status: "manual_price",
+        standard_adult_price_usd: manualPrices[key],
+        conditions: [],
+      };
+    }
+    return admissions[key];
+  }
+
+  function saveManualPrice(day, stop, price) {
+    const key = admissionKey(day, stop);
+    setManualPrices((previous) => ({ ...previous, [key]: price }));
+  }
+
+  function clearManualPrice(day, stop) {
+    const key = admissionKey(day, stop);
+    setManualPrices((previous) => {
+      const updated = { ...previous };
+      delete updated[key];
+      return updated;
+    });
+  }
 
   function admissionKey(day, stop) {
     return `${day.day}:${stop.place.id}`;
@@ -117,7 +255,7 @@ function ItineraryContent({ itinerary: originalItinerary }) {
   }
 
   function removeStop(day, stopToRemove) {
-    if (scheduleRequest.current || activeRequest.current) return;
+    if (scheduleRequest.current) return;
 
     const remainingStops = day.stops.filter(
       (stop) => stop.place.id !== stopToRemove.place.id
@@ -127,7 +265,7 @@ function ItineraryContent({ itinerary: originalItinerary }) {
   }
 
   async function updateDaySchedule(day, stopsToSchedule = day.stops) {
-    if (scheduleRequest.current || activeRequest.current) return;
+    if (scheduleRequest.current) return;
 
     const selectedPlaces = {};
 
@@ -162,6 +300,8 @@ function ItineraryContent({ itinerary: originalItinerary }) {
             day: day.day,
             visit_date: day.date ?? null,
             stops: stopsToSchedule,
+            destination: itinerary.trip.destination,
+            replacement_candidates: day.replacement_candidates ?? [],
             confirmed_places: selectedPlaces,
           }),
         }
@@ -177,19 +317,34 @@ function ItineraryContent({ itinerary: originalItinerary }) {
         );
       }
 
+      const allowedIds = new Set([
+        ...stopsToSchedule,
+        ...(day.replacement_candidates ?? []),
+      ].map((stop) => stop.place.id));
+
       if (
         data.day !== day.day ||
         !Array.isArray(data.stops) ||
         !Array.isArray(data.warnings) ||
         !data.travel_summary ||
-        data.stops.length !== stopsToSchedule.length ||
-        data.stops.some(
-          (stop, index) =>
-            stop.place?.id !== stopsToSchedule[index].place.id
-        )
+        data.stops.length > stopsToSchedule.length ||
+        new Set(data.stops.map((stop) => stop.place?.id)).size !== data.stops.length ||
+        data.stops.some((stop) => !allowedIds.has(stop.place?.id)) ||
+        !Array.isArray(data.replacement_candidates)
       ) {
         throw new Error("The updated schedule response was incomplete.");
       }
+
+      setConfirmedPlaces((previous) => {
+        const updated = { ...previous };
+        for (const stop of data.stops) {
+          const key = admissionKey(day, stop);
+          if (!updated[key] && stop.automatic_place_details) {
+            updated[key] = stop.automatic_place_details;
+          }
+        }
+        return updated;
+      });
 
       setItinerary((previous) => {
         // Identify the old daily warnings in the combined warning list.
@@ -213,6 +368,8 @@ function ItineraryContent({ itinerary: originalItinerary }) {
           return {
             ...existingDay,
             stops: data.stops,
+            replacement_candidates: data.replacement_candidates,
+            changes: [...(existingDay.changes ?? []), ...(data.changes ?? [])],
             selected_stop_count: data.stops.length,
             meal_breaks: data.meal_breaks ?? [],
             travel_summary: data.travel_summary,
@@ -286,12 +443,12 @@ function calculateBudget() {
 
   for (const day of dailyPlans) {
     for (const stop of day.stops) {
-      const admission = admissions[admissionKey(day, stop)];
+      const admission = getAdmission(day, stop);
       const price = admission?.standard_adult_price_usd;
 
       // Zero counts as a listed price. Missing prices stay unknown.
       if (
-        admission?.status === "listed_price" &&
+        ["listed_price", "manual_price"].includes(admission?.status) &&
         typeof price === "number" &&
         Number.isFinite(price) &&
         price >= 0
@@ -312,7 +469,7 @@ function calculateBudget() {
 
   if (remainingCents < 0) {
     status = "over_budget";
-    message = "Listed admission prices plus food exceed your budget.";
+    message = "Admission estimates plus food exceed your budget.";
   } else if (pricedCount + unknownCount === 0) {
     status = "incomplete";
     message = "There are no activities to check.";
@@ -321,7 +478,7 @@ function calculateBudget() {
     message = "Some prices are unknown. The full trip cost is incomplete.";
   } else {
     status = "within_listed_budget";
-    message = "Listed admission prices plus food fit your budget.";
+    message = "Admission estimates plus food fit your budget.";
   }
 
   return {
@@ -337,104 +494,6 @@ function calculateBudget() {
   };
 }
 
-  async function lookupDayPrices(day) {
-    if (activeRequest.current || scheduleRequest.current) {
-      return;
-    }
-
-    const controller = new AbortController();
-    activeRequest.current = controller;
-    setLoadingDay(day.day);
-    setPriceError("");
-
-    try {
-      // Limit each click to at most five attractions.
-      for (const stop of day.stops.slice(0, 5)) {
-        if (controller.signal.aborted) {
-          break;
-        }
-
-        const key = admissionKey(day, stop);
-
-        // Reuse completed results, including an unknown price.
-        if (admissions[key]) {
-          continue;
-        }
-
-        const response = await fetch(
-          "http://127.0.0.1:8000/attractions/admission",
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-            },
-            signal: controller.signal,
-            body: JSON.stringify({
-              name: stop.place.name,
-              destination: itinerary.trip.destination,
-              latitude: stop.place.latitude,
-              longitude: stop.place.longitude,
-              visit_date: day.date ?? null,
-            }),
-          }
-        );
-
-        let data;
-
-        try {
-          data = await response.json();
-        } catch {
-          throw new Error("The server returned an unexpected response.");
-        }
-
-        if (!response.ok) {
-          throw new Error(
-            typeof data.detail === "string"
-              ? data.detail
-              : "Could not look up admission information."
-          );
-        }
-
-        if (
-          !data ||
-          !["listed_price", "unknown"].includes(data.status) ||
-          !Array.isArray(data.conditions)
-        ) {
-          throw new Error("The admission response was incomplete.");
-        }
-
-        if (
-          data.status === "listed_price" &&
-          (
-            typeof data.standard_adult_price_usd !== "number" ||
-            !Number.isFinite(data.standard_adult_price_usd) ||
-            data.standard_adult_price_usd < 0
-          )
-        ) {
-          throw new Error("The admission price was invalid.");
-        }
-
-        setAdmissions((previous) => ({
-          ...previous,
-          [key]: data,
-        }));
-      }
-    } catch (error) { 
-      if (error.name !== "AbortError") {
-        setPriceError(
-          `${error.message} Further lookups stopped. Completed results are kept.`
-        );
-      }
-    } finally {
-      if (activeRequest.current === controller) {
-        activeRequest.current = null;
-
-        if (!controller.signal.aborted) {
-          setLoadingDay(null);
-        }
-      }
-    }
-  }
   function downloadItinerary() {
     // Start with the main trip information.
     const lines = [
@@ -471,7 +530,7 @@ function calculateBudget() {
         "BUDGET ESTIMATE",
         budget.message,
         `Food allowance: $${budget.food_allowance.toFixed(2)}`,
-        `Listed admission total: $${budget.known_activity_total.toFixed(2)}`,
+        `Estimated admission total: $${budget.known_activity_total.toFixed(2)}`,
         `Amount accounted for: $${budget.accounted_total.toFixed(2)}`
       );
 
@@ -514,6 +573,15 @@ function calculateBudget() {
         ""
       );
 
+      for (const change of day.changes ?? []) {
+        lines.push(
+          change.replacement_name
+            ? `Replaced ${change.removed_name} with ${change.replacement_name}.`
+            : `Removed ${change.removed_name}. No suitable replacement was found.`,
+          change.reason
+        );
+      }
+
       // Include lunch in the downloaded file.
       for (const meal of day.meal_breaks ?? []) {
         lines.push(
@@ -542,6 +610,15 @@ function calculateBudget() {
         }
 
         lines.push(`Reason: ${stop.reason}`);
+        const links = stopLinks(
+          stop.place,
+          itinerary.trip.destination,
+          confirmedPlaces[admissionKey(day, stop)]?.google_place_id
+        );
+        lines.push(
+          `Google Maps: ${links.maps}`,
+          `More information: ${links.information}`
+        );
 
         if (stop.schedule?.opening_hours_note) {
           lines.push(
@@ -550,9 +627,14 @@ function calculateBudget() {
           );
         }
 
-        const admission = admissions[admissionKey(day, stop)];
+        const admission = getAdmission(day, stop);
 
-        if (admission) {
+        if (admission?.status === "manual_price") {
+          lines.push(
+            `User entered adult admission: $${admission.standard_adult_price_usd.toFixed(2)} USD`,
+            "Manual estimate, not independently verified."
+          );
+        } else if (admission && ["listed_price", "unknown"].includes(admission.status)) {
           if (admission.status === "listed_price") {
             lines.push(
               `Listed standard adult admission: $${admission.standard_adult_price_usd.toFixed(2)} USD`
@@ -580,7 +662,7 @@ function calculateBudget() {
             "Listed prices are included in the budget estimate. Unknown prices remain unaccounted for."
           );
         } else {
-          lines.push("Admission price has not been looked up.");
+          lines.push("Admission price: unknown, pending or unavailable.");
         }
 
         if (stop.position === 1) {
@@ -738,7 +820,7 @@ function calculateBudget() {
 
       <dl className="budget-grid">
         <div>
-          <dt>Listed admission total</dt>
+          <dt>Estimated admission total</dt>
           <dd>${budgetCheck.known_activity_total.toFixed(2)}</dd>
         </div>
 
@@ -763,13 +845,13 @@ function calculateBudget() {
       </dl>
 
       <p>
-        {budgetCheck.priced_activity_count} stops with listed prices
+        {budgetCheck.priced_activity_count} stops with prices
         {" · "}
         {budgetCheck.unknown_activity_count} with unknown prices
       </p>
 
       <p className="hint">
-        Unknown prices are not free. Listed prices are not verified
+        Unknown prices are not free. Listed and user entered prices are not verified
         for your visit date and may exclude fees.
       </p>
 
@@ -782,7 +864,7 @@ function calculateBudget() {
       <details className="result-details">
         <summary>What this estimate includes</summary>
         <p>
-          Listed adult admission for one traveler at each scheduled
+          Listed or user entered adult admission for one traveler at each scheduled
           stop, plus your food allowance for the whole trip.
           Hotels and transportation are excluded.
         </p>
@@ -869,6 +951,22 @@ function calculateBudget() {
             </p>
           )}
 
+          {day.changes?.length > 0 && (
+            <div className="replacement-notes" role="status">
+              <h4>Changes for opening hours</h4>
+              <ul>
+                {day.changes.map((change, index) => (
+                  <li key={index}>
+                    {change.replacement_name
+                      ? `Replaced ${change.removed_name} with ${change.replacement_name}.`
+                      : `Removed ${change.removed_name}. No suitable replacement was found.`}
+                    {" "}{change.reason}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           <DayTimeline day={day} />
 
           {day.stops.length > 0 && (
@@ -878,7 +976,6 @@ function calculateBudget() {
                 onClick={() => updateDaySchedule(day)}
                 disabled={
                   updatingDay !== null ||
-                  loadingDay !== null ||
                   !day.date ||
                   !pendingDays[day.day]
                 }
@@ -899,7 +996,8 @@ function calculateBudget() {
                 </p>
               ) : (
                 <p className="hint">
-                  Select a Google match under an attraction to adjust its time.
+                  Clear matches are applied automatically. You can review or change
+                  a match below, then update this day's times.
                 </p>
               )}
 
@@ -916,35 +1014,8 @@ function calculateBudget() {
             </div>
           )}
 
-          {day.stops.length > 0 && (
-            <div className="admission-controls">
-              <button
-                type="button"
-                onClick={() => lookupDayPrices(day)}
-                disabled={
-                  loadingDay !== null ||
-                  updatingDay !== null ||
-                  day.stops.slice(0, 5).every(
-                    (stop) => admissions[admissionKey(day, stop)]
-                  )
-                }
-              >
-                {loadingDay === day.day
-                  ? "Looking up admission prices..."
-                  : "Look up this day's admission prices"}
-              </button>
-
-              <p>
-                Searches up to five attractions. Completed lookups
-                are reused while this itinerary remains open.
-              </p>
-            </div>
-          )}
-
           {day.stops.length === 0 && (
-            <p>
-              <p>No stops are currently planned for this day.</p>
-            </p>
+            <p>No stops are currently planned for this day.</p>
           )}
 
           {day.travel_summary && day.stops.length > 1 && (
@@ -1009,7 +1080,7 @@ function calculateBudget() {
                 type="button"
                 className="remove-stop"
                 onClick={() => removeStop(day, stop)}
-                disabled={updatingDay !== null || loadingDay !== null}
+                disabled={updatingDay !== null}
               >
                 Remove stop
               </button>
@@ -1053,13 +1124,24 @@ function calculateBudget() {
               )}
               <p>{stop.reason}</p>
 
+              <StopLinks
+                place={stop.place}
+                destination={itinerary.trip.destination}
+                googlePlaceId={
+                  confirmedPlaces[admissionKey(day, stop)]?.google_place_id
+                }
+              />
+
               <AdmissionInfo
-                admission={admissions[admissionKey(day, stop)]}
+                admission={getAdmission(day, stop)}
+                onSave={(price) => saveManualPrice(day, stop, price)}
+                onClear={() => clearManualPrice(day, stop)}
               />
 
               <OpeningHours
                 place={stop.place}
                 destination={itinerary.trip.destination}
+                initialPlace={stop.automatic_place_details ?? null}
                 disabled={updatingDay !== null}
                 onSelect={(selectedPlace) =>
                   selectOpeningHours(day, stop, selectedPlace)
@@ -1138,8 +1220,8 @@ function calculateBudget() {
       )}
 
       <p className="hint">
-        Draft schedule. Only selected Google matches are checked against
-        regular weekly hours. Review any time conflicts.
+        Draft schedule. Matched Google places use regular weekly hours.
+        Unmatched stops remain unchecked. Review any time conflicts.
         Driving estimates exclude parking and walking.
       </p>
 
@@ -1176,17 +1258,66 @@ function calculateBudget() {
   );
 }
 
-function AdmissionInfo({ admission }) {
-  if (!admission) {
-    return <p className="hint">Admission price not looked up yet.</p>;
+function StopLinks({ place, destination, googlePlaceId }) {
+  const links = stopLinks(place, destination, googlePlaceId);
+
+  return (
+    <p className="stop-links">
+      <a
+        href={links.maps}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label={`View ${place.name} on Google Maps (opens in a new tab)`}
+      >
+        View on Google Maps
+      </a>
+      {" · "}
+      <a
+        href={links.information}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label={`Find more information about ${place.name} (opens in a new tab)`}
+      >
+        Find more information
+      </a>
+    </p>
+  );
+}
+
+function AdmissionInfo({ admission, onSave, onClear }) {
+  const [draft, setDraft] = useState("");
+  const [error, setError] = useState("");
+
+  function submitPrice(event) {
+    event.preventDefault();
+    const value = draft.trim();
+    const price = Number(value);
+    if (
+      !/^\d+(\.\d{1,2})?$/.test(value) ||
+      !Number.isFinite(price) ||
+      !Number.isSafeInteger(Math.round(price * 100))
+    ) {
+      setError("Enter a price of 0 or more, with up to two decimal places.");
+      return;
+    }
+    onSave(price);
+    setError("");
+  }
+
+  if (!admission || admission.status === "loading") {
+    return (
+      <p className="hint" role="status">
+        {admission ? "Checking price..." : "Price check queued..."}
+      </p>
+    );
   }
 
   return (
     <div className="admission-details">
-      {admission.status === "listed_price" ? (
+      {["listed_price", "manual_price"].includes(admission.status) ? (
         <>
           <p className="admission-price">
-            <span>Listed adult admission</span>
+            <span>{admission.status === "manual_price" ? "User entered adult admission" : "Listed adult admission"}</span>
             <strong>
               ${admission.standard_adult_price_usd.toFixed(2)} USD
             </strong>
@@ -1198,10 +1329,44 @@ function AdmissionInfo({ admission }) {
         </>
       ) : (
         <p>
-          <strong>Admission price unknown.</strong> Not assumed free.
+          <strong>Price not found.</strong>{" "}
+          {admission.status === "error" && "The price lookup failed or timed out. "}
+          Enter a price below or leave it unknown.
         </p>
       )}
 
+      {admission.status !== "listed_price" && (
+        <form onSubmit={submitPrice}>
+          <label>
+            Adult admission in USD
+            <input
+              type="text"
+              inputMode="decimal"
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              placeholder="For example, 15.00"
+              aria-invalid={Boolean(error)}
+            />
+          </label>
+          <button type="submit">
+            {admission.status === "manual_price" ? "Update manual price" : "Save manual price"}
+          </button>
+          {admission.status === "manual_price" && (
+            <button type="button" onClick={() => {
+              onClear();
+              setDraft("");
+              setError("");
+            }}>
+              Clear manual price
+            </button>
+          )}
+          <p className="hint">Enter 0 for free admission. Blank means unknown.
+            Manual prices stay only while this itinerary is open.</p>
+          {error && <p role="alert">{error}</p>}
+        </form>
+      )}
+
+      {["listed_price", "unknown"].includes(admission.status) && (
       <details className="result-details">
         <summary>Sources and conditions</summary>
 
@@ -1240,6 +1405,7 @@ function AdmissionInfo({ admission }) {
           Check the source before booking.
         </p>
       </details>
+      )}
     </div>
   );
 }

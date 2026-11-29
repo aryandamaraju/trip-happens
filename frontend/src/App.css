@@ -718,3 +718,51 @@ fieldset > p,
     padding: 14px;
   }
 }
+
+/* Visual demo login, scoped so planner styles stay unchanged. */
+.login-shell, .login-shell * { box-sizing: border-box; }
+.login-shell {
+  width: min(100% - 40px, 1040px);
+  min-height: 560px;
+  margin: 8vh auto;
+  display: grid;
+  grid-template-columns: 1.05fr 1fr;
+  border: 1px solid #dce6e0;
+  border-radius: 24px;
+  overflow: hidden;
+  box-shadow: 0 18px 55px rgb(19 62 53 / 12%);
+  background: white;
+}
+.login-story {
+  padding: 52px 40px;
+  background: linear-gradient(135deg, #123e35, #1b6b5b);
+  color: #e2f2eb;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.login-story h1 { color: white; font-size: clamp(2rem, 5vw, 3rem); margin: 0 0 44px; letter-spacing: -0.04em; }
+.login-eyebrow { color: #bce5d3; font-size: .72rem; letter-spacing: .12em; text-transform: uppercase; }
+.login-tagline { font-size: clamp(1.7rem, 4vw, 2.4rem); line-height: 1.2; font-weight: 600; }
+.login-story > p { line-height: 1.6; }
+.login-features { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
+.login-features span { padding: 6px 10px; border: 1px solid #82b7a6; border-radius: 999px; font-size: .78rem; }
+.login-card { padding: 52px 40px; align-self: center; color: #52675b; }
+.login-card h2 { margin: 20px 0 10px; font-size: 2rem; }
+.login-badge { padding: 6px 10px; border-radius: 7px; background: #eaf4ee; color: #175b48; font-size: .78rem; font-weight: 600; }
+.login-card form { margin-top: 28px; gap: 10px; }
+.login-card form label:not(:first-child) { margin-top: 8px; }
+.login-card form button { margin-top: 12px; }
+.login-card .login-note { margin: 22px 0 0; font-size: .85rem; line-height: 1.6; color: #52675b; }
+.login-shell button:focus-visible, .demo-toolbar button:focus-visible { outline: 3px solid #168778; outline-offset: 4px; }
+.demo-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 16px; color: #465e53; font-size: .85rem; }
+.demo-toolbar button { background: white; color: #175b48; border-color: #c2dace; }
+.demo-toolbar button:hover:not(:disabled) { background: #eaf4ee; }
+@media (max-width: 700px) {
+  .login-shell { grid-template-columns: 1fr; width: calc(100% - 24px); margin: 16px auto; }
+  .login-story, .login-card { padding: 30px 24px; }
+  .login-story h1 { margin-bottom: 20px; }
+  .login-features { margin-top: 8px; }
+  .demo-toolbar { flex-wrap: wrap; }
+  .demo-toolbar button { width: auto; }
+}
