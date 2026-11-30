@@ -20,6 +20,29 @@ def format_time(minutes: int):
 
     return formatted
 
+def get_visit_minutes(categories):
+    # Fixed estimates for the draft, not verified visit lengths.
+    categories = set(categories or [])
+
+    # Check galleries before museums because a place can have both tags.
+    if "art_galleries" in categories:
+        return 60
+
+    if "museums" in categories:
+        return 90
+
+    if "gardens_and_parks" in categories:
+        return 60
+
+    if categories.intersection({
+        "monuments_and_memorials",
+        "monuments",
+        "memorials",
+    }):
+        return 20
+
+    # Historic buildings, churches, and other attractions.
+    return 45
 
 def add_schedule(
     stops: list,
@@ -61,11 +84,7 @@ def add_schedule(
     for index, stop in enumerate(stops):
         categories = stop["place"]["categories"]
 
-        # Visit lengths are still assumptions.
-        if "museums" in categories:
-            visit_minutes = 90
-        else:
-            visit_minutes = 45
+        visit_minutes = get_visit_minutes(categories)
 
         # Take lunch after a completed visit once it is noon or later.
         # Add it before travel to the next attraction.

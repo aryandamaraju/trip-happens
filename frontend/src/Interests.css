@@ -1,0 +1,8 @@
+.interest-picker { margin: 20px 0; padding: 16px; border: 1px solid #cbd5ce; border-radius: 12px; }
+.interest-picker .interest-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+.interest-picker .interest-option { display: flex; align-items: center; gap: 10px; margin: 0; padding: 10px 12px; border: 1px solid #cbd5ce; border-radius: 8px; cursor: pointer; font-weight: 500; }
+.interest-picker .interest-option:has(input:checked) { background: #e6f2e9; border-color: #286348; color: #153d29; }
+.interest-picker .interest-option input { width: 18px; height: 18px; min-width: 18px; margin: 0; padding: 0; accent-color: #286348; }
+.interest-picker .interest-option:focus-within { outline: 2px solid #286348; outline-offset: 2px; }
+.interest-picker:disabled .interest-option { opacity: .65; cursor: default; }
+.interest-picker .interest-warning { color: #774214; margin: 12px 0 0; }

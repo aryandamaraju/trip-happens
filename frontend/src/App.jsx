@@ -3,12 +3,15 @@ import CitySearch from "./CitySearch";
 import ItineraryResult from "./ItineraryResult";
 import "./App.css";
 import TripInterpreter from "./TripInterpreter";
+import { INTEREST_OPTIONS, normalizeInterests } from "./interests";
+import "./Interests.css";
 
 function Planner({ onExit }) {
   const [selectedCity, setSelectedCity] = useState(null);
   const [budget, setBudget] = useState("");
   const [foodBudget, setFoodBudget] = useState("");
-  const [interests, setInterests] = useState("");
+  const [interests, setInterests] = useState([]);
+  const [unsupportedInterests, setUnsupportedInterests] = useState([]);
   const [pace, setPace] = useState("balanced");
   const [itinerary, setItinerary] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -34,7 +37,9 @@ function Planner({ onExit }) {
     setFoodBudget(
       trip.food_budget == null ? "" : String(trip.food_budget)
     );
-    setInterests(trip.interests.join(", "));
+    const normalized = normalizeInterests(trip.interests);
+    setInterests(normalized.selected);
+    setUnsupportedInterests(normalized.unsupported);
     setPace(trip.pace ?? "");
     setPopularity(trip.popularity ?? "mixed");
     setVariety(trip.variety ?? "medium");
@@ -67,13 +72,10 @@ function Planner({ onExit }) {
       return;
     }
 
-    const interestList = interests
-      .split(",")
-      .map((interest) => interest.trim().toLowerCase())
-      .filter((interest) => interest !== "");
+    const interestList = interests;
 
     if (interestList.length === 0) {
-      setError("Please enter at least one interest.");
+      setError("Select at least one interest.");
       return;
     }
 
@@ -278,22 +280,40 @@ function Planner({ onExit }) {
 
           <p className="hint">Leave blank to reserve $0 for food.</p>
 
-          <label>
-            Interests
-            <input
-              type="text"
-              placeholder="museums, parks, art"
-              value={interests}
-              onChange={(event) => {
-                setInterests(event.target.value);
-                clearResult();
-              }}
-              required
-            />
-          </label>
-          <p className="hint">
-            Separate interests with commas, such as museums, parks, or art.
-          </p>
+          <fieldset className="interest-picker" aria-describedby="interest-help">
+            <legend>Interests</legend>
+            <p id="interest-help" className="hint">
+              Select at least one interest. You can choose several.
+              After describing a trip, review the selected interests here.
+            </p>
+            <div className="interest-options">
+              {INTEREST_OPTIONS.map((option) => (
+                <label className="interest-option" key={option.value}>
+                  <input
+                    type="checkbox"
+                    name="interests"
+                    value={option.value}
+                    checked={interests.includes(option.value)}
+                    onChange={(event) => {
+                      const checked = event.target.checked;
+                      setInterests((previous) => checked
+                        ? [...previous, option.value]
+                        : previous.filter((value) => value !== option.value));
+                      clearResult();
+                    }}
+                  />
+                  <span>{option.label}</span>
+                </label>
+              ))}
+            </div>
+            {unsupportedInterests.length > 0 && (
+              <p role="status" className="interest-warning">
+                These interests from your description are not supported and
+                will not be included: {unsupportedInterests.join(", ")}.
+                Choose supported interests above.
+              </p>
+            )}
+          </fieldset>
 
           <label>
             Pace
